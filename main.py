@@ -15,6 +15,12 @@ HUD_HEIGHT = 24
 ORB_RADIUS = 4
 ORB_SPEED = {1: 72, 2: 90, 3: 110}          # 단계별 구체 속도(픽셀/초)
 ORB_INTERVAL = {1: 1.6, 2: 1.2, 3: 0.9}     # 단계별 발사 간격(초)
+LIGHT_INTERVAL = 5.0
+LIGHT_PATTERN = (
+    (48, 1),   # 왼쪽 작은 구체
+    (192, 1),  # 오른쪽 작은 구체
+    (120, 2),  # 가운데 큰 구체
+)
 
 # 공 받기 게임에서 사용한 LCD 설정
 cs = digitalio.DigitalInOut(board.CE0)
@@ -144,11 +150,11 @@ def fire_dark_orb(enemy, player_x, player_y, phase):
     return (x, y, dx / distance * speed, dy / distance * speed)
 
 
-def orb_hits_hero(x, y, player_x, player_y):
-    # 머리와 몸통을 감싸는 사각형을 사용한다. 망토 끝은 스쳐도 괜찮다.
+def orb_hits_hero(x, y, player_x, player_y, radius=ORB_RADIUS):
     nearest_x = max(player_x - 10, min(x, player_x + 10))
     nearest_y = max(player_y, min(y, player_y + 29))
-    return (x - nearest_x) ** 2 + (y - nearest_y) ** 2 <= ORB_RADIUS ** 2
+    return (x - nearest_x) ** 2 + (y - nearest_y) ** 2 <= radius ** 2
+
 
 player_x = W / 2
 player_y = HEAD_Y
@@ -162,6 +168,9 @@ next_recharge = previous_time + RECHARGE_SECONDS
 dark_orbs = []
 shooter_index = 0
 next_orb_time = time.monotonic() + ORB_INTERVAL[phase]
+light_orbs = []
+light_index = 0
+next_light_time = time.monotonic() + LIGHT_INTERVAL
 
 try:
     while True:
@@ -227,6 +236,15 @@ try:
             shooter_index += 1
             next_orb_time = frame_start + ORB_INTERVAL[phase]
 
+        if enemies and frame_start >= next_light_time:
+            x, amount = LIGHT_PATTERN[light_index]
+            radius = 8 if amount == 2 else 5
+            y = HUD_HEIGHT + radius
+            light_orbs.append((x, y, radius, amount))
+
+            light_index = (light_index + 1) % len(LIGHT_PATTERN)
+            next_light_time += LIGHT_INTERVAL
+
         remaining_orbs = []
         for x, y, vx, vy in dark_orbs:
             x += vx * dt
@@ -241,6 +259,18 @@ try:
                 remaining_orbs.append((x, y, vx, vy))
 
         dark_orbs = remaining_orbs
+
+        remaining_light_orbs = []
+        if enemies and energy > 0:
+            for x, y, radius, amount in light_orbs:
+                y += 55 * dt  # 초당 55픽셀씩 아래로 이동
+
+                if orb_hits_hero(x, y, player_x, player_y, radius):
+                    energy = min(MAX_ENERGY, energy + amount)
+                elif y - radius < H:
+                    remaining_light_orbs.append((x, y, radius, amount))
+
+        light_orbs = remaining_light_orbs
 
         if energy == 0:
             draw.rectangle((0, 0, W - 1, H - 1), fill="#101327")
@@ -272,6 +302,18 @@ try:
                          fill="#722da8", outline="#e4aaff")
             draw.point((x - 1, y - 1), fill="white")
 
+        for x, y, radius, amount in light_orbs:
+            y = round(y)
+            draw.ellipse(
+                (x - radius, y - radius, x + radius, y + radius),
+                fill="#ffbd26", outline="#fff29a"
+            )
+            if amount == 2:
+                draw.line((x - 3, y, x + 3, y), fill="white", width=2)
+                draw.line((x, y - 3, x, y + 3), fill="white", width=2)
+            else:
+                draw.point((x - 1, y - 1), fill="white")
+                
         draw_hero(round(player_x), round(player_y))
         draw_energy(energy)
 
