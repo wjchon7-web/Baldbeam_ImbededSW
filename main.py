@@ -68,9 +68,9 @@ def draw_hero(x, y):
 def draw_energy(energy):
     draw.rectangle((0, 0, W - 1, HUD_HEIGHT - 1), fill="#101327")
     for i in range(MAX_ENERGY):
-        x = 16 + i * 12
+        x = 4 + i * 13
         color = "#ffd54a" if i < energy else "#303548"
-        draw.rectangle((x, 3, x + 9, 20), fill=color, outline="#fff09c" if i < energy else "#625d51")
+        draw.rectangle((x, 3, x + 11, 20), fill=color, outline="#fff09c" if i < energy else "#625d51")
 
 
 def difficulty(stage):
@@ -137,7 +137,7 @@ def draw_enemy(enemy):
                      fill="#ffbc67")
         body_color = "#a13254"
     else:
-        body_color = "#79549b" if enemy["drop_item"] else "#67428c"
+        body_color = "#7363b5" if enemy["drop_item"] else "#67428c"
 
     draw.ellipse((x - rx, y - ry, x + rx, y + ry),
                  fill=body_color, outline="#d5a6ff")
