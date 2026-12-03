@@ -1,3 +1,5 @@
+import math
+import random
 import time
 import board
 import digitalio
@@ -46,6 +48,7 @@ def button(pin):
 left = button(board.D27)
 right = button(board.D23)
 fire_button = button(board.D6)
+blast_button = button(board.D5)  # BCM GPIO5
 up = button(board.D17)
 down = button(board.D22)
 
@@ -67,9 +70,9 @@ def draw_energy(energy):
     draw.rectangle((0, 0, W - 1, HUD_HEIGHT - 1), fill="#101327")
     draw.text((6, 5), "LIGHT", fill="#ffdf73")
     for i in range(MAX_ENERGY):
-        x = 48 + i * 19
+        x = 40 + i * 6
         color = "#ffd54a" if i < energy else "#303548"
-        draw.rectangle((x, 6, x + 15, 16), fill=color, outline="#8c8058")
+        draw.rectangle((x, 6, x + 4, 16), fill=color, outline="#8c8058")
 
 
 def difficulty(stage):
@@ -90,6 +93,8 @@ def make_enemies(phase, stage):
 
     speed *= difficulty(stage)
     enemies = []
+    # 일반 페이즈에서 적이 한 마리 이상 남았을 때 한 번만 드롭한다.
+    drop_at = None if is_boss else random.randint(1, len(positions) - 1)
     for x in positions:
         enemies.append({
             "x": float(x),
@@ -98,6 +103,7 @@ def make_enemies(phase, stage):
             "hp": hp,
             "max_hp": hp,
             "boss": is_boss,
+            "drop_at": drop_at,
             "rx": 19 if is_boss else 10,  # 몸통 가로 반지름
             "ry": 15 if is_boss else 9,   # 몸통 세로 반지름
         })
@@ -164,6 +170,51 @@ def orb_hits_hero(x, y, player_x, player_y, radius=ORB_RADIUS):
     return (x - nearest_x) ** 2 + (y - nearest_y) ** 2 <= radius ** 2
 
 
+ITEM_TYPES = ("shield", "blast", "prism")
+
+
+def damage_enemy(enemy, enemies, drops):
+    enemy["hp"] -= 1
+    if enemy["hp"] > 0:
+        return
+    enemies.remove(enemy)
+    if len(enemies) == enemy["drop_at"]:
+        drops.append((random.choice(ITEM_TYPES), enemy["x"], enemy["y"]))
+
+
+def draw_item(kind, x, y):
+    x, y = round(x), round(y)
+    if kind == "shield":
+        draw.polygon([(x-6,y-6),(x+6,y-6),(x+5,y+2),(x,y+7),(x-5,y+2)],
+                     fill="#2985ba", outline="#a4efff")
+    elif kind == "blast":
+        draw.polygon([(x,y-7),(x+2,y-2),(x+7,y),(x+2,y+2),
+                      (x,y+7),(x-2,y+2),(x-7,y),(x-2,y-2)],
+                     fill="#ff953d", outline="#fff1aa")
+    else:
+        draw.line((x-10,y+1,x-4,y+1), fill="white")
+        draw.polygon([(x,y-7),(x-5,y+5),(x+5,y+5)],
+                     fill="#947ac3", outline="#ebedff")
+        for offset, color in [(-4,"#ff716e"),(0,"#76efaa"),(4,"#78acff")]:
+            draw.line((x+3,y+1,x+10,y+1+offset), fill=color)
+
+
+def update_reflections(reflections, enemies, drops, dt):
+    moving = []
+    for x, y in reflections:
+        if not enemies:
+            break
+        target = min(enemies, key=lambda e: math.hypot(e["x"]-x, e["y"]-y))
+        dx, dy = target["x"] - x, target["y"] - y
+        distance = math.hypot(dx, dy)
+        step = BEAM_SPEED * dt
+        if distance <= step + target["ry"]:
+            damage_enemy(target, enemies, drops)
+        else:
+            moving.append((x + step * dx / distance, y + step * dy / distance))
+    return moving
+
+
 player_x = W / 2
 player_y = HEAD_Y
 energy = MAX_ENERGY
@@ -172,6 +223,11 @@ stage = 1
 phase = 1
 score = 0
 enemies = make_enemies(phase, stage)
+inventory = dict.fromkeys(ITEM_TYPES, 0)  # prism counts remaining spread shots
+drops = []
+reflections = []
+blast_ring = None
+blast_was_pressed = not blast_button.value
 was_pressed = False
 previous_time = time.monotonic()
 next_recharge = previous_time + RECHARGE_SECONDS
@@ -198,16 +254,43 @@ try:
 
         move_enemies(enemies, dt)
 
+        moving_drops = []
+        for kind, x, y in drops:
+            y += 48 * dt
+            if (x - player_x) ** 2 + (y - player_y - 8) ** 2 <= 16 ** 2:
+                inventory[kind] += 3 if kind == "prism" else 1
+            elif y - 8 < H:
+                moving_drops.append((kind, x, y))
+        drops = moving_drops
+
+        blast_pressed = not blast_button.value
+        if blast_pressed and not blast_was_pressed and inventory["blast"]:
+            inventory["blast"] -= 1
+            blast_ring = (player_x, player_y + 8, frame_start)
+            dark_orbs.clear()
+            next_orb_time = frame_start + ORB_INTERVAL[phase] / difficulty(stage)
+            for enemy in enemies.copy():
+                damage_enemy(enemy, enemies, drops)
+        blast_was_pressed = blast_pressed
+        reflections = update_reflections(reflections, enemies, drops, dt)
+
         pressed = not fire_button.value
         if enemies and pressed and not was_pressed and energy > 1:
-            beams.append((round(player_x), round(player_y) - 1))
+            angles = (0,)
+            if inventory["prism"]:
+                inventory["prism"] -= 1
+                angles = (-25, 0, 25)
+            for angle in angles:
+                a = math.radians(angle)
+                beams.append((player_x, player_y - 1, math.sin(a), -math.cos(a)))
             energy -= 1
             next_recharge = frame_start + RECHARGE_SECONDS
         was_pressed = pressed
 
         remaining_beams = []
-        for beam_x, old_y in beams:
-            new_y = old_y - BEAM_SPEED * dt
+        for old_x, old_y, ux, uy in beams:
+            beam_x = old_x + ux * BEAM_SPEED * dt
+            new_y = old_y + uy * BEAM_SPEED * dt
             hit_enemy = None
 
             for enemy in enemies:
@@ -222,11 +305,9 @@ try:
                     break
 
             if hit_enemy is not None:
-                hit_enemy["hp"] -= 1
-                if hit_enemy["hp"] == 0:
-                    enemies.remove(hit_enemy)
-            elif new_y >= HUD_HEIGHT:
-                remaining_beams.append((beam_x, new_y))
+                damage_enemy(hit_enemy, enemies, drops)
+            elif new_y >= HUD_HEIGHT and -5 <= beam_x <= W + 5:
+                remaining_beams.append((beam_x, new_y, ux, uy))
 
         beams = remaining_beams
 
@@ -241,6 +322,7 @@ try:
                 phase += 1
             enemies = make_enemies(phase, stage)
             beams.clear()
+            reflections.clear()
             shooter_index = 0
             next_orb_time = frame_start + ORB_INTERVAL[phase] / difficulty(stage)
 
@@ -266,6 +348,10 @@ try:
             y += vy * dt
 
             if orb_hits_hero(x, y, player_x, player_y):
+                if inventory["shield"]:
+                    inventory["shield"] -= 1
+                    reflections.append((x, y))
+                    continue
                 energy = max(0, energy - 1)
                 next_recharge = frame_start + RECHARGE_SECONDS
                 continue  # 맞은 구체는 사라져서 다음 프레임에 또 피해를 주지 않는다.
@@ -303,10 +389,21 @@ try:
             next_recharge = frame_start + RECHARGE_SECONDS
 
         draw.rectangle((0, 0, W - 1, H - 1), fill="#101327")
-        for x, y in beams:
-            y = round(y)
-            draw.rectangle((x - 2, y - 13, x + 2, y), fill="#ffc83d")
-            draw.line((x, y - 13, x, y), fill="white")
+        for x, y, ux, uy in beams:
+            draw.line((x, y, x+13*ux, y+13*uy), fill="#ffc83d", width=4)
+            draw.line((x, y, x+13*ux, y+13*uy), fill="white")
+        for kind, x, y in drops:
+            draw_item(kind, x, y)
+        for x, y in reflections:
+            draw.ellipse((x-4,y-4,x+4,y+4), fill="#abf6ff")
+        if blast_ring is not None:
+            x, y, start = blast_ring
+            radius = int((frame_start - start) * 780) + 4
+            if radius < 345:
+                draw.ellipse((x-radius,y-radius,x+radius,y+radius),
+                             outline="#ffcc66", width=3)
+            else:
+                blast_ring = None
 
         for enemy in enemies:
             draw_enemy(enemy)
@@ -330,8 +427,15 @@ try:
             else:
                 draw.point((x - 1, y - 1), fill="white")
                 
+        if inventory["shield"]:
+            draw.ellipse((player_x-16,player_y-5,player_x+16,player_y+28),
+                         outline="#89e8ff", width=2)
         draw_hero(round(player_x), round(player_y))
         draw_energy(energy)
+        for index, kind in enumerate(ITEM_TYPES):
+            x = 110 + index * 46
+            draw_item(kind, x, 11)
+            draw.text((x+11, 5), str(inventory[kind]), fill="white")
 
         phase_text = "BOSS 3/3" if phase == 3 else f"WAVE {phase}/3"
         draw.text((6, HUD_HEIGHT + 2), f"ST {stage}  {phase_text}", fill="white")
