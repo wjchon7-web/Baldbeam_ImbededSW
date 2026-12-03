@@ -15,6 +15,8 @@ HUD_HEIGHT = 24
 ORB_RADIUS = 4
 ORB_SPEED = {1: 72, 2: 90, 3: 110}          # 단계별 구체 속도(픽셀/초)
 ORB_INTERVAL = {1: 1.6, 2: 1.2, 3: 0.9}     # 단계별 발사 간격(초)
+PHASE_POINTS = 100
+BOSS_BONUS = 200
 LIGHT_INTERVAL = 5.0
 LIGHT_PATTERN = (
     (48, 1),   # 왼쪽 작은 구체
@@ -70,7 +72,12 @@ def draw_energy(energy):
         draw.rectangle((x, 6, x + 15, 16), fill=color, outline="#8c8058")
 
 
-def make_enemies(phase):
+def difficulty(stage):
+    # 1스테이지는 원래 속도, 이후에는 두 배에 점점 가까워진다.
+    return 1 + (stage - 1) / (stage + 3)
+
+
+def make_enemies(phase, stage):
     if phase == 1:
         positions = [70, 170]
         hp, speed, is_boss = 1, 38, False
@@ -81,6 +88,7 @@ def make_enemies(phase):
         positions = [W // 2]
         hp, speed, is_boss = 8, 65, True
 
+    speed *= difficulty(stage)
     enemies = []
     for x in positions:
         enemies.append({
@@ -135,7 +143,7 @@ def draw_enemy(enemy):
                        fill="#ff7070")
         
 
-def fire_dark_orb(enemy, player_x, player_y, phase):
+def fire_dark_orb(enemy, player_x, player_y, phase, stage):
     # 적 몸통 아래에서 출발해 주인공 몸의 중앙을 겨냥한다.
     x = enemy["x"]
     y = enemy["y"] + enemy["ry"] + ORB_RADIUS
@@ -146,7 +154,7 @@ def fire_dark_orb(enemy, player_x, player_y, phase):
     if distance == 0:
         dx, dy, distance = 0, 1, 1
 
-    speed = ORB_SPEED[phase]
+    speed = ORB_SPEED[phase] * difficulty(stage)
     return (x, y, dx / distance * speed, dy / distance * speed)
 
 
@@ -160,14 +168,16 @@ player_x = W / 2
 player_y = HEAD_Y
 energy = MAX_ENERGY
 beams = []
+stage = 1
 phase = 1
-enemies = make_enemies(phase)
+score = 0
+enemies = make_enemies(phase, stage)
 was_pressed = False
 previous_time = time.monotonic()
 next_recharge = previous_time + RECHARGE_SECONDS
 dark_orbs = []
 shooter_index = 0
-next_orb_time = time.monotonic() + ORB_INTERVAL[phase]
+next_orb_time = time.monotonic() + ORB_INTERVAL[phase] / difficulty(stage)
 light_orbs = []
 light_index = 0
 next_light_time = time.monotonic() + LIGHT_INTERVAL
@@ -222,19 +232,24 @@ try:
 
         if not enemies:
             dark_orbs.clear()
-            if phase < 3:
+            score += PHASE_POINTS
+            if phase == 3:
+                score += BOSS_BONUS
+                stage += 1
+                phase = 1
+            else:
                 phase += 1
-                enemies = make_enemies(phase)
-                beams.clear()
-                shooter_index = 0
-                next_orb_time = frame_start + ORB_INTERVAL[phase]
+            enemies = make_enemies(phase, stage)
+            beams.clear()
+            shooter_index = 0
+            next_orb_time = frame_start + ORB_INTERVAL[phase] / difficulty(stage)
 
         # 살아 있는 적 중 한 마리가 발사하고 다음 적에게 차례를 넘긴다.
         if enemies and frame_start >= next_orb_time:
             shooter = enemies[shooter_index % len(enemies)]
-            dark_orbs.append(fire_dark_orb(shooter, player_x, player_y, phase))
+            dark_orbs.append(fire_dark_orb(shooter, player_x, player_y, phase, stage))
             shooter_index += 1
-            next_orb_time = frame_start + ORB_INTERVAL[phase]
+            next_orb_time = frame_start + ORB_INTERVAL[phase] / difficulty(stage)
 
         if enemies and frame_start >= next_light_time:
             x, amount = LIGHT_PATTERN[light_index]
@@ -276,6 +291,7 @@ try:
             draw.rectangle((0, 0, W - 1, H - 1), fill="#101327")
             draw_energy(0)
             draw.text((90, 110), "GAME OVER", fill="#ff7070")
+            draw.text((75, 132), f"SCORE {score}", fill="#ffdf73")
             display.image(image)
 
             # 결과 화면을 유지한다. Ctrl+C를 누르면 기존 종료 코드가 실행된다.
@@ -317,12 +333,9 @@ try:
         draw_hero(round(player_x), round(player_y))
         draw_energy(energy)
 
-        if enemies:
-            phase_text = "BOSS 3/3" if phase == 3 else f"WAVE {phase}/3"
-            draw.text((6, HUD_HEIGHT + 2), phase_text, fill="white")
-        else:
-            draw.rectangle((50, 103, 190, 137), fill="#252039", outline="#ffdf73")
-            draw.text((85, 114), "STAGE CLEAR", fill="#ffdf73")
+        phase_text = "BOSS 3/3" if phase == 3 else f"WAVE {phase}/3"
+        draw.text((6, HUD_HEIGHT + 2), f"ST {stage}  {phase_text}", fill="white")
+        draw.text((150, HUD_HEIGHT + 2), f"SCORE {score}", fill="#ffdf73")
 
         display.image(image)
         
