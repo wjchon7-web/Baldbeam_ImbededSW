@@ -1,5 +1,4 @@
 import math
-import random
 import time
 import board
 import digitalio
@@ -68,16 +67,19 @@ def draw_hero(x, y):
 
 def draw_energy(energy):
     draw.rectangle((0, 0, W - 1, HUD_HEIGHT - 1), fill="#101327")
-    draw.text((6, 5), "LIGHT", fill="#ffdf73")
     for i in range(MAX_ENERGY):
-        x = 40 + i * 6
+        x = 16 + i * 12
         color = "#ffd54a" if i < energy else "#303548"
-        draw.rectangle((x, 6, x + 4, 16), fill=color, outline="#8c8058")
+        draw.rectangle((x, 3, x + 9, 20), fill=color, outline="#fff09c" if i < energy else "#625d51")
 
 
 def difficulty(stage):
     # 1스테이지는 원래 속도, 이후에는 두 배에 점점 가까워진다.
     return 1 + (stage - 1) / (stage + 3)
+
+
+# Columns give the items in phases 1 and 2. Repeat after three stages.
+STAGE_DROPS = (("shield", "prism"), ("blast", "shield"), ("prism", "blast"))
 
 
 def make_enemies(phase, stage):
@@ -93,9 +95,11 @@ def make_enemies(phase, stage):
 
     speed *= difficulty(stage)
     enemies = []
-    # 일반 페이즈에서 적이 한 마리 이상 남았을 때 한 번만 드롭한다.
-    drop_at = None if is_boss else random.randint(1, len(positions) - 1)
-    for x in positions:
+    # Phase 1: left spawn. Phase 2: middle spawn. Boss: no drop.
+    for index, x in enumerate(positions):
+        drop_item = None
+        if phase < 3 and index == phase - 1:
+            drop_item = STAGE_DROPS[(stage - 1) % len(STAGE_DROPS)][phase - 1]
         enemies.append({
             "x": float(x),
             "y": 70,
@@ -103,7 +107,7 @@ def make_enemies(phase, stage):
             "hp": hp,
             "max_hp": hp,
             "boss": is_boss,
-            "drop_at": drop_at,
+            "drop_item": drop_item,
             "rx": 19 if is_boss else 10,  # 몸통 가로 반지름
             "ry": 15 if is_boss else 9,   # 몸통 세로 반지름
         })
@@ -133,7 +137,7 @@ def draw_enemy(enemy):
                      fill="#ffbc67")
         body_color = "#a13254"
     else:
-        body_color = "#67428c"
+        body_color = "#79549b" if enemy["drop_item"] else "#67428c"
 
     draw.ellipse((x - rx, y - ry, x + rx, y + ry),
                  fill=body_color, outline="#d5a6ff")
@@ -178,8 +182,8 @@ def damage_enemy(enemy, enemies, drops):
     if enemy["hp"] > 0:
         return
     enemies.remove(enemy)
-    if len(enemies) == enemy["drop_at"]:
-        drops.append((random.choice(ITEM_TYPES), enemy["x"], enemy["y"]))
+    if enemy["drop_item"]:
+        drops.append((enemy["drop_item"], enemy["x"], enemy["y"]))
 
 
 def draw_item(kind, x, y):
@@ -433,9 +437,11 @@ try:
         draw_hero(round(player_x), round(player_y))
         draw_energy(energy)
         for index, kind in enumerate(ITEM_TYPES):
-            x = 110 + index * 46
+            x = 145 + index * 35
             draw_item(kind, x, 11)
-            draw.text((x+11, 5), str(inventory[kind]), fill="white")
+            count = inventory[kind]
+            label = str(count) if count < 100 else "99+"
+            draw.text((x+10, 6), label, fill="white")
 
         phase_text = "BOSS 3/3" if phase == 3 else f"WAVE {phase}/3"
         draw.text((6, HUD_HEIGHT + 2), f"ST {stage}  {phase_text}", fill="white")
