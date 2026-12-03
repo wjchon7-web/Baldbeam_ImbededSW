@@ -12,6 +12,9 @@ BEAM_SPEED = 280
 MAX_ENERGY = 10
 RECHARGE_SECONDS = 2.0
 HUD_HEIGHT = 24
+ORB_RADIUS = 4
+ORB_SPEED = {1: 72, 2: 90, 3: 110}          # 단계별 구체 속도(픽셀/초)
+ORB_INTERVAL = {1: 1.6, 2: 1.2, 3: 0.9}     # 단계별 발사 간격(초)
 
 # 공 받기 게임에서 사용한 LCD 설정
 cs = digitalio.DigitalInOut(board.CE0)
@@ -124,6 +127,28 @@ def draw_enemy(enemy):
         draw.rectangle((x - rx, bar_y, x + rx - 1, bar_y + 2), fill="#49374c")
         draw.rectangle((x - rx, bar_y, x - rx + hp_width - 1, bar_y + 2),
                        fill="#ff7070")
+        
+
+def fire_dark_orb(enemy, player_x, player_y, phase):
+    # 적 몸통 아래에서 출발해 주인공 몸의 중앙을 겨냥한다.
+    x = enemy["x"]
+    y = enemy["y"] + enemy["ry"] + ORB_RADIUS
+    dx = player_x - x
+    dy = (player_y + 15) - y
+    distance = (dx * dx + dy * dy) ** 0.5
+
+    if distance == 0:
+        dx, dy, distance = 0, 1, 1
+
+    speed = ORB_SPEED[phase]
+    return (x, y, dx / distance * speed, dy / distance * speed)
+
+
+def orb_hits_hero(x, y, player_x, player_y):
+    # 머리와 몸통을 감싸는 사각형을 사용한다. 망토 끝은 스쳐도 괜찮다.
+    nearest_x = max(player_x - 10, min(x, player_x + 10))
+    nearest_y = max(player_y, min(y, player_y + 29))
+    return (x - nearest_x) ** 2 + (y - nearest_y) ** 2 <= ORB_RADIUS ** 2
 
 player_x = W / 2
 player_y = HEAD_Y
@@ -134,6 +159,9 @@ enemies = make_enemies(phase)
 was_pressed = False
 previous_time = time.monotonic()
 next_recharge = previous_time + RECHARGE_SECONDS
+dark_orbs = []
+shooter_index = 0
+next_orb_time = time.monotonic() + ORB_INTERVAL[phase]
 
 try:
     while True:
@@ -183,10 +211,46 @@ try:
 
         beams = remaining_beams
 
-        if not enemies and phase < 3:
-            phase += 1
-            enemies = make_enemies(phase)
-            beams.clear()  # 이전 단계에서 쏜 빔은 다음 단계로 넘기지 않는다.
+        if not enemies:
+            dark_orbs.clear()
+            if phase < 3:
+                phase += 1
+                enemies = make_enemies(phase)
+                beams.clear()
+                shooter_index = 0
+                next_orb_time = frame_start + ORB_INTERVAL[phase]
+
+        # 살아 있는 적 중 한 마리가 발사하고 다음 적에게 차례를 넘긴다.
+        if enemies and frame_start >= next_orb_time:
+            shooter = enemies[shooter_index % len(enemies)]
+            dark_orbs.append(fire_dark_orb(shooter, player_x, player_y, phase))
+            shooter_index += 1
+            next_orb_time = frame_start + ORB_INTERVAL[phase]
+
+        remaining_orbs = []
+        for x, y, vx, vy in dark_orbs:
+            x += vx * dt
+            y += vy * dt
+
+            if orb_hits_hero(x, y, player_x, player_y):
+                energy = max(0, energy - 1)
+                next_recharge = frame_start + RECHARGE_SECONDS
+                continue  # 맞은 구체는 사라져서 다음 프레임에 또 피해를 주지 않는다.
+
+            if -ORB_RADIUS <= x < W + ORB_RADIUS and HUD_HEIGHT - ORB_RADIUS <= y < H + ORB_RADIUS:
+                remaining_orbs.append((x, y, vx, vy))
+
+        dark_orbs = remaining_orbs
+
+        if energy == 0:
+            draw.rectangle((0, 0, W - 1, H - 1), fill="#101327")
+            draw_energy(0)
+            draw.text((90, 110), "GAME OVER", fill="#ff7070")
+            display.image(image)
+
+            # 결과 화면을 유지한다. Ctrl+C를 누르면 기존 종료 코드가 실행된다.
+            while True:
+                time.sleep(0.2)
 
         if energy < MAX_ENERGY and frame_start >= next_recharge:
             energy += 1
@@ -200,6 +264,13 @@ try:
 
         for enemy in enemies:
             draw_enemy(enemy)
+
+        for x, y, vx, vy in dark_orbs:
+            x, y = round(x), round(y)
+            r = ORB_RADIUS
+            draw.ellipse((x - r, y - r, x + r, y + r),
+                         fill="#722da8", outline="#e4aaff")
+            draw.point((x - 1, y - 1), fill="white")
 
         draw_hero(round(player_x), round(player_y))
         draw_energy(energy)
