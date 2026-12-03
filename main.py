@@ -9,6 +9,9 @@ FPS = 30
 HEAD_Y = 199
 MOVE_SPEED = 150   # 초당 이동 거리(픽셀)
 BEAM_SPEED = 280
+MAX_ENERGY = 10
+RECHARGE_SECONDS = 2.0
+HUD_HEIGHT = 24
 
 # 공 받기 게임에서 사용한 LCD 설정
 cs = digitalio.DigitalInOut(board.CE0)
@@ -31,61 +34,185 @@ def button(pin):
 
 left = button(board.D27)
 right = button(board.D23)
-center = button(board.D4)
+fire_button = button(board.D6)
+up = button(board.D17)
+down = button(board.D22)
 
 image = Image.new("RGB", (W, H))
 draw = ImageDraw.Draw(image)
 
 
-def draw_hero(x):
-    # 망토와 몸
-    draw.polygon([(x, 208), (x - 17, 231), (x + 17, 231)], fill="#c94754")
-    draw.rectangle((x - 7, 211, x + 7, 228), fill="#4879bb")
+def draw_hero(x, y):
+    draw.polygon([(x, y + 9), (x - 17, y + 32), (x + 17, y + 32)],
+                 fill="#c94754")
+    draw.rectangle((x - 7, y + 12, x + 7, y + 29), fill="#4879bb")
+    draw.ellipse((x - 11, y, x + 11, y + 19), fill="#ffd4a0")
+    draw.ellipse((x - 6, y + 2, x, y + 5), fill="white")
+    draw.point((x - 4, y + 11), fill="#292439")
+    draw.point((x + 4, y + 11), fill="#292439")
 
-    # 머리와 반짝이는 하이라이트
-    draw.ellipse((x - 11, HEAD_Y, x + 11, HEAD_Y + 19), fill="#ffd4a0")
-    draw.ellipse((x - 6, HEAD_Y + 2, x, HEAD_Y + 5), fill="white")
-    draw.point((x - 4, HEAD_Y + 11), fill="#292439")
-    draw.point((x + 4, HEAD_Y + 11), fill="#292439")
 
+def draw_energy(energy):
+    draw.rectangle((0, 0, W - 1, HUD_HEIGHT - 1), fill="#101327")
+    draw.text((6, 5), "LIGHT", fill="#ffdf73")
+    for i in range(MAX_ENERGY):
+        x = 48 + i * 19
+        color = "#ffd54a" if i < energy else "#303548"
+        draw.rectangle((x, 6, x + 15, 16), fill=color, outline="#8c8058")
+
+
+def make_enemies(phase):
+    if phase == 1:
+        positions = [70, 170]
+        hp, speed, is_boss = 1, 38, False
+    elif phase == 2:
+        positions = [45, 120, 195]
+        hp, speed, is_boss = 2, 52, False
+    else:
+        positions = [W // 2]
+        hp, speed, is_boss = 8, 65, True
+
+    enemies = []
+    for x in positions:
+        enemies.append({
+            "x": float(x),
+            "y": 70,
+            "vx": speed,
+            "hp": hp,
+            "max_hp": hp,
+            "boss": is_boss,
+            "rx": 19 if is_boss else 10,  # 몸통 가로 반지름
+            "ry": 15 if is_boss else 9,   # 몸통 세로 반지름
+        })
+    return enemies
+
+
+def move_enemies(enemies, dt):
+    for enemy in enemies:
+        x = enemy["x"] + enemy["vx"] * dt
+        left_edge = enemy["rx"] + 2
+        right_edge = W - 1 - left_edge
+
+        if x <= left_edge or x >= right_edge:
+            enemy["vx"] *= -1
+        enemy["x"] = max(left_edge, min(right_edge, x))
+
+
+def draw_enemy(enemy):
+    x, y = round(enemy["x"]), enemy["y"]
+    rx, ry = enemy["rx"], enemy["ry"]
+
+    if enemy["boss"]:
+        # 머리 양쪽에 뿔을 그려서 작은 LCD에서도 보스를 구별할 수 있게 한다.
+        draw.polygon([(x - 16, y - 7), (x - 17, y - 22), (x - 5, y - 12)],
+                     fill="#ffbc67")
+        draw.polygon([(x + 16, y - 7), (x + 17, y - 22), (x + 5, y - 12)],
+                     fill="#ffbc67")
+        body_color = "#a13254"
+    else:
+        body_color = "#67428c"
+
+    draw.ellipse((x - rx, y - ry, x + rx, y + ry),
+                 fill=body_color, outline="#d5a6ff")
+    draw.rectangle((x - 6, y - 2, x - 3, y), fill="white")
+    draw.rectangle((x + 3, y - 2, x + 6, y), fill="white")
+
+    if enemy["max_hp"] > 1:
+        bar_y = y + ry + 4
+        bar_width = rx * 2
+        hp_width = round(bar_width * enemy["hp"] / enemy["max_hp"])
+        draw.rectangle((x - rx, bar_y, x + rx - 1, bar_y + 2), fill="#49374c")
+        draw.rectangle((x - rx, bar_y, x - rx + hp_width - 1, bar_y + 2),
+                       fill="#ff7070")
 
 player_x = W / 2
+player_y = HEAD_Y
+energy = MAX_ENERGY
 beams = []
+phase = 1
+enemies = make_enemies(phase)
 was_pressed = False
 previous_time = time.monotonic()
+next_recharge = previous_time + RECHARGE_SECONDS
 
 try:
     while True:
         frame_start = time.monotonic()
         dt = min(frame_start - previous_time, 0.1)
         previous_time = frame_start
+        dx = int(not right.value) - int(not left.value)
+        dy = int(not down.value) - int(not up.value)
+        distance = MOVE_SPEED * dt
+        if dx and dy:
+            distance /= 2 ** 0.5
 
-        if not left.value:
-            player_x -= MOVE_SPEED * dt
-        if not right.value:
-            player_x += MOVE_SPEED * dt
-        player_x = max(17, min(W - 18, player_x))
+        player_x = max(17, min(W - 18, player_x + dx * distance))
+        player_y = max(HUD_HEIGHT, min(H - 33, player_y + dy * distance))
 
-        # 기존 빔은 발사된 가로 위치에서 곧장 위로 이동
-        beams = [(x, y - BEAM_SPEED * dt) for x, y in beams if y > 0]
+        move_enemies(enemies, dt)
 
-        # 가운데 버튼을 새로 누른 순간에만 한 발 발사
-        pressed = not center.value
-        if pressed and not was_pressed:
-            beams.append((round(player_x), HEAD_Y - 1))
+        pressed = not fire_button.value
+        if enemies and pressed and not was_pressed and energy > 1:
+            beams.append((round(player_x), round(player_y) - 1))
+            energy -= 1
+            next_recharge = frame_start + RECHARGE_SECONDS
         was_pressed = pressed
 
-        draw.rectangle((0, 0, W - 1, H - 1), fill="#101327")
-        draw.text((8, 8), "BALD BEAM!", fill="#ffdf73")
+        remaining_beams = []
+        for beam_x, old_y in beams:
+            new_y = old_y - BEAM_SPEED * dt
+            hit_enemy = None
 
+            for enemy in enemies:
+                # 빔의 폭은 좌우 2픽셀이고, 앞쪽 끝은 기준점보다 13픽셀 위다.
+                overlaps_x = abs(beam_x - enemy["x"]) <= enemy["rx"] + 2
+                enemy_top = enemy["y"] - enemy["ry"]
+                enemy_bottom = enemy["y"] + enemy["ry"]
+                crosses_enemy = new_y - 13 <= enemy_bottom and old_y >= enemy_top
+
+                if overlaps_x and crosses_enemy:
+                    hit_enemy = enemy
+                    break
+
+            if hit_enemy is not None:
+                hit_enemy["hp"] -= 1
+                if hit_enemy["hp"] == 0:
+                    enemies.remove(hit_enemy)
+            elif new_y >= HUD_HEIGHT:
+                remaining_beams.append((beam_x, new_y))
+
+        beams = remaining_beams
+
+        if not enemies and phase < 3:
+            phase += 1
+            enemies = make_enemies(phase)
+            beams.clear()  # 이전 단계에서 쏜 빔은 다음 단계로 넘기지 않는다.
+
+        if energy < MAX_ENERGY and frame_start >= next_recharge:
+            energy += 1
+            next_recharge = frame_start + RECHARGE_SECONDS
+
+        draw.rectangle((0, 0, W - 1, H - 1), fill="#101327")
         for x, y in beams:
             y = round(y)
             draw.rectangle((x - 2, y - 13, x + 2, y), fill="#ffc83d")
             draw.line((x, y - 13, x, y), fill="white")
 
-        draw_hero(round(player_x))
-        display.image(image)
+        for enemy in enemies:
+            draw_enemy(enemy)
 
+        draw_hero(round(player_x), round(player_y))
+        draw_energy(energy)
+
+        if enemies:
+            phase_text = "BOSS 3/3" if phase == 3 else f"WAVE {phase}/3"
+            draw.text((6, HUD_HEIGHT + 2), phase_text, fill="white")
+        else:
+            draw.rectangle((50, 103, 190, 137), fill="#252039", outline="#ffdf73")
+            draw.text((85, 114), "STAGE CLEAR", fill="#ffdf73")
+
+        display.image(image)
+        
         elapsed = time.monotonic() - frame_start
         time.sleep(max(0, 1 / FPS - elapsed))
 
